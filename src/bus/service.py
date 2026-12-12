@@ -163,8 +163,9 @@ def get_next_buses(
       (is_tomorrow=True) quando restam menos de N viagens hoje.
     - route != "ALL": nunca avança para o dia seguinte; status
       "no_more_buses_today" (lista vazia) ou "limited_today".
-    - Virada de dia considera o calendário real do dia seguinte
-      (Sex->Sáb, Sáb->Dom, Dom->Seg); feriado forçado assume a semana normal.
+    - Virada de dia: com `day_type` forçado e sem `reference_date`, amanhã é
+      WEEKDAY; nos demais casos usa o calendário real (Sex->Sáb, Sáb->Dom,
+      Dom->Seg), inclusive quando o feriado é forçado por `is_holiday`.
     """
     if not 1 <= n <= _MAX_N:
         raise ValueError(f"n deve estar entre 1 e {_MAX_N}; recebido: {n}")
@@ -173,7 +174,14 @@ def get_next_buses(
     reference_minutes = parse_time(time) if time is not None else now.hour * 60 + now.minute
     today = reference_date if reference_date is not None else now.date()
     resolved_day_type = resolve_day_type(day_type, is_holiday, reference_date=today)
-    tomorrow_type = _day_type_from_date(today + timedelta(days=1))
+    # RF04: um `day_type` forçado sem data não está ancorado no calendário real,
+    # então o dia seguinte assume a grade de dia útil. Com data (ou apenas
+    # is_holiday), a virada segue o calendário real da semana seguinte.
+    tomorrow_type = (
+        "WEEKDAY"
+        if day_type is not None and reference_date is None
+        else _day_type_from_date(today + timedelta(days=1))
+    )
 
     reference_time = _format_minutes(reference_minutes)
     today_trips = _remaining_trips(resolved_day_type, direction, reference_minutes)

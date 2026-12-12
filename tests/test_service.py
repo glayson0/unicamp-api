@@ -210,6 +210,44 @@ def test_forced_holiday_rolls_to_real_next_calendar_day() -> None:
     assert len(service._remaining_trips("SATURDAY", "IDA", 0)) == 56
 
 
+@pytest.mark.parametrize("forced", ["SUNDAY_HOLIDAY", "WEEKDAY", "SATURDAY"])
+def test_forced_day_type_without_date_rolls_to_weekday(
+    monkeypatch: pytest.MonkeyPatch, forced: DayType
+) -> None:
+    def fake_now() -> datetime:
+        return datetime(2026, 12, 11, 12, 0, tzinfo=TZ)
+
+    monkeypatch.setattr(service, "_now", fake_now)
+    response = service.get_next_buses("IDA", time="23:50", day_type=forced)
+    assert response.day_type == forced
+    assert [item.time for item in response.next_buses] == ["06:30", "06:45", "06:50"]
+    assert all(item.is_tomorrow for item in response.next_buses)
+
+
+def test_forced_day_type_with_date_rolls_to_real_calendar() -> None:
+    response = _next(
+        "IDA", time="23:50", day_type="SUNDAY_HOLIDAY", reference_date=FRIDAY
+    )
+    assert response.day_type == "SUNDAY_HOLIDAY"
+    assert [item.time for item in response.next_buses] == ["06:40", "06:50", "07:00"]
+
+
+@pytest.mark.parametrize(
+    ("day", "first_tomorrow"),
+    [(FRIDAY, "06:40"), (SATURDAY, "06:40"), (SUNDAY, "06:30"), (MONDAY, "06:30")],
+)
+def test_holiday_flag_without_date_uses_real_calendar(
+    monkeypatch: pytest.MonkeyPatch, day: date, first_tomorrow: str
+) -> None:
+    def fake_now() -> datetime:
+        return datetime(day.year, day.month, day.day, 12, 0, tzinfo=TZ)
+
+    monkeypatch.setattr(service, "_now", fake_now)
+    response = service.get_next_buses("IDA", time="23:50", is_holiday=True)
+    assert response.day_type == "SUNDAY_HOLIDAY"
+    assert response.next_buses[0].time == first_tomorrow
+
+
 def test_rollover_when_tomorrow_has_fewer_trips_than_needed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

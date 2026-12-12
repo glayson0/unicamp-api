@@ -1,11 +1,17 @@
 """
-Endpoints HTTP (FastAPI) da Linha 110 (Etapa 1: apenas assinaturas).
+Endpoints HTTP (FastAPI) da Linha 110.
+
+A validação de enums é feita pelos tipos `Literal` dos parâmetros (422
+automático); erros de domínio levantados pelo serviço (time/n inválidos)
+são traduzidos para 422 aqui na camada HTTP.
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Query
 
+from bus import service
 from bus.schemas import (
     BoundaryBusesResponse,
+    DayType,
     Direction,
     NextBusesResponse,
     RouteType,
@@ -18,32 +24,37 @@ router = APIRouter(prefix="/bus/110")
 def get_next_buses(
     direction: Direction,
     route: RouteType = "ALL",
-    n: int = 3,
+    n: int = Query(default=3, ge=1, le=10),
     time: str | None = None,
-    day_type: str | None = None,
+    day_type: DayType | None = None,
     is_holiday: bool = False,
 ) -> NextBusesResponse:
-    """RF01: GET /bus/110/next — próximos N ônibus filtrados por direção/rota.
-
-    - `time`: aceita "HH:MM" ou "H:MM"; inválido -> 422.
-    - `n`: entre 1 e 10.
-    """
-    raise NotImplementedError
+    """RF01/RF02: próximos N ônibus filtrados por direção e rota."""
+    try:
+        return service.get_next_buses(
+            direction=direction,
+            route=route,
+            n=n,
+            time=time,
+            day_type=day_type,
+            is_holiday=is_holiday,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/bounds", response_model=BoundaryBusesResponse)
 def get_boundary_buses(
     direction: Direction,
-    day_type: str | None = None,
+    day_type: DayType | None = None,
     is_holiday: bool = False,
 ) -> BoundaryBusesResponse:
-    """RF03: GET /bus/110/bounds — primeiro e último ônibus do tipo de dia.
-
-    `day_type` inválido -> 422.
-    """
-    raise NotImplementedError
-
-
-# HTTPException importado para uso futuro na tradução de erros de
-# validação (422 Unprocessable Entity) — mantém o import intencional.
-_ = HTTPException
+    """RF03: primeiro e último ônibus do tipo de dia informado."""
+    try:
+        return service.get_boundary_buses(
+            direction=direction,
+            day_type=day_type,
+            is_holiday=is_holiday,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
