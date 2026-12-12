@@ -13,6 +13,7 @@ from bus.schemas import (
     BoundaryBusesResponse,
     DayType,
     Direction,
+    NearbyBusesResponse,
     NextBusesResponse,
     RouteType,
 )
@@ -35,6 +36,31 @@ def get_next_buses(
             direction=direction,
             route=route,
             n=n,
+            time=time,
+            day_type=day_type,
+            is_holiday=is_holiday,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@router.get("/around", response_model=NearbyBusesResponse)
+def get_nearby_buses(
+    direction: Direction,
+    before: int = Query(default=3, ge=0, le=5),
+    after: int = Query(default=3, ge=0, le=5),
+    route: RouteType = "ALL",
+    time: str | None = None,
+    day_type: DayType | None = None,
+    is_holiday: bool = False,
+) -> NearbyBusesResponse:
+    """Janela do widget: ônibus passados, próximo destacado e seguintes."""
+    try:
+        return service.get_nearby_buses(
+            direction=direction,
+            before=before,
+            after=after,
+            route=route,
             time=time,
             day_type=day_type,
             is_holiday=is_holiday,

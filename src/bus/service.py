@@ -20,6 +20,9 @@ from bus.schemas import (
     BusTripItem,
     DayType,
     Direction,
+    NearbyBusesResponse,
+    NearbyBusItem,
+    NearbyStatus,
     NextBusesResponse,
     NextBusStatus,
     RouteType,
@@ -28,6 +31,7 @@ from bus.schemas import (
 _TIMEZONE = ZoneInfo("America/Sao_Paulo")
 _MINUTES_PER_DAY = 1440
 _MAX_N = 10
+_MAX_WINDOW = 5
 _TIME_PATTERN = re.compile(r"([0-9]{1,2}):([0-9]{2})")
 _PUBLIC_DAY_TYPES: tuple[DayType, ...] = ("WEEKDAY", "SATURDAY", "SUNDAY_HOLIDAY")
 _DIRECTIONS: tuple[Direction, ...] = ("IDA", "VOLTA")
@@ -277,4 +281,149 @@ def get_boundary_buses(
         day_type=resolved_day_type,
         first_bus=to_item(trips[0]),
         last_bus=to_item(trips[-1]),
+    )
+
+
+def _nearby_item(
+    trip: BusTripData, minutes_remaining: int, is_tomorrow: bool, is_yesterday: bool
+) -> NearbyBusItem:
+    return NearbyBusItem(
+        time=trip.time,
+        minutes_remaining=minutes_remaining,
+        route=trip.route,
+        has_stops=trip.has_stops,
+        is_tomorrow=is_tomorrow,
+        is_yesterday=is_yesterday,
+    )
+
+
+def get_nearby_buses(
+    direction: Direction,
+    before: int = 3,
+    after: int = 3,
+    route: RouteType = "ALL",
+    time: str | None = None,
+    day_type: DayType | None = None,
+    is_holiday: bool = False,
+    *,
+    reference_date: date | None = None,
+) -> NearbyBusesResponse:
+    """Janela de `before` viagens passadas + próxima + `after` futuras.
+
+    O ônibus destacado é o primeiro com partida ``>=`` a hora de referência
+    (``bisect_left``, mesmo critério de ``/next``). Viagens passadas têm
+    ``minutes_remaining`` negativo. Com ``route == "ALL"`` a janela é
+    preenchida pelos dias realmente anterior/seguinte (is_yesterday /
+    is_tomorrow); com filtro de rota não há virada, como em RF04.
+    """
+    for name, value in (("before", before), ("after", after)):
+        if not 0 <= value <= _MAX_WINDOW:
+            raise ValueError(
+                f"{name} deve estar entre 0 e {_MAX_WINDOW}; recebido: {value}"
+            )
+
+    now = _now()
+    reference_minutes = (
+        parse_time(time) if time is not None else now.hour * 60 + now.minute
+    )
+    today = reference_date if reference_date is not None else now.date()
+    resolved_day_type = resolve_day_type(day_type, is_holiday, reference_date=today)
+    yesterday_type = _day_type_from_date(today - timedelta(days=1))
+    tomorrow_type = _day_type_from_date(today + timedelta(days=1))
+
+    def select(day: DayType) -> tuple[BusTripData, ...]:
+        trips = _remaining_trips(day, direction, 0)
+        if route == "ALL":
+            return trips
+        return tuple(trip for trip in trips if trip.route == route)
+
+    today_trips = select(resolved_day_type)
+    position = bisect_left(
+        tuple(trip.minutes for trip in today_trips), reference_minutes
+    )
+
+    previous: list[NearbyBusItem] = [
+        _nearby_item(trip, trip.minutes - reference_minutes, False, False)
+        for trip in today_trips[max(0, position - before) : position]
+    ]
+    if route == "ALL" and len(previous) < before:
+        borrowed = select(yesterday_type)[-(before - len(previous)) :]
+        previous = [
+            _nearby_item(
+                trip,
+                trip.minutes - _MINUTES_PER_DAY - reference_minutes,
+                False,
+                True,
+            )
+            for trip in borrowed
+        ] + previous
+
+    highlight: NearbyBusItem | None = None
+    following: list[NearbyBusItem] = []
+    upcoming = today_trips[position:]
+    if upcoming:
+        highlight = _nearby_item(
+            upcoming[0], upcoming[0].minutes - reference_minutes, False, False
+        )
+        following = [
+            _nearby_item(trip, trip.minutes - reference_minutes, False, False)
+            for trip in upcoming[1 : 1 + after]
+        ]
+        if route == "ALL" and len(following) < after:
+            borrowed = select(tomorrow_type)[: after - len(following)]
+            following.extend(
+                _nearby_item(
+                    trip,
+                    trip.minutes + _MINUTES_PER_DAY - reference_minutes,
+                    True,
+                    False,
+                )
+                for trip in borrowed
+            )
+    elif route == "ALL":
+        tomorrow = select(tomorrow_type)
+        if tomorrow:
+            highlight = _nearby_item(
+                tomorrow[0],
+                tomorrow[0].minutes + _MINUTES_PER_DAY - reference_minutes,
+                True,
+                False,
+            )
+            following = [
+                _nearby_item(
+                    trip,
+                    trip.minutes + _MINUTES_PER_DAY - reference_minutes,
+                    True,
+                    False,
+                )
+                for trip in tomorrow[1 : 1 + after]
+            ]
+
+    buses = previous + ([highlight] if highlight is not None else []) + following
+    highlight_index = len(previous) + 1 if highlight is not None else 0
+
+    if route != "ALL":
+        upcoming_count = (1 if highlight is not None else 0) + len(following)
+        if upcoming_count == 0:
+            status: NearbyStatus = "no_more_buses_today"
+            message = f"Não há mais viagens da rota {route} hoje."
+        elif upcoming_count < after + 1:
+            status = "limited_today"
+            noun = "viagem restante" if upcoming_count == 1 else "viagens restantes"
+            message = f"Apenas {upcoming_count} {noun} hoje para a rota {route}."
+        else:
+            status = "success"
+            message = None
+    else:
+        status = "success"
+        message = None
+
+    return NearbyBusesResponse(
+        status=status,
+        message=message,
+        direction=direction,
+        day_type=resolved_day_type,
+        reference_time=_format_minutes(reference_minutes),
+        buses=buses,
+        highlight_index=highlight_index,
     )

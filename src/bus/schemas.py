@@ -50,3 +50,30 @@ class BoundaryBusesResponse(BaseModel):
     day_type: DayType
     first_bus: BoundaryBusItem
     last_bus: BoundaryBusItem
+
+
+NearbyStatus = Literal["success", "limited_today", "no_more_buses_today"]
+
+
+class NearbyBusItem(BaseModel):
+    """Viagem na janela do widget: minutos negativos = viagem já passada."""
+
+    time: str
+    minutes_remaining: int
+    route: str
+    has_stops: bool
+    is_tomorrow: bool = False
+    is_yesterday: bool = False
+
+
+class NearbyBusesResponse(BaseModel):
+    """Janela centralizada no próximo ônibus (3 antes + 1 + 3 depois)."""
+
+    status: NearbyStatus
+    message: str | None = None
+    line: str = "110"
+    direction: Direction
+    day_type: DayType
+    reference_time: str
+    buses: list[NearbyBusItem]
+    highlight_index: int  # 1-based; 0 quando não há próximo ônibus
