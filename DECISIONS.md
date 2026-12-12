@@ -47,3 +47,29 @@ modelos exatos do REQUIREMENTS.md) e assinaturas vazias
 (`NotImplementedError`) em `service.py` e `router.py`. A lógica de negócio
 será implementada em etapas subsequentes, sempre precedida da cobertura de
 testes de casos de borda definida em AGENTS.md.
+
+## D008 — US03 sem cache e sem campos relativos
+**Data:** 2026-12-11
+`get_boundary_buses` reutiliza o índice imutável por `(day_type, direction)`,
+sem `bisect`, sem chave de minuto e sem virada de dia (RF04 é exclusivo de
+`/next`). O retorno contém apenas `time`, `route` e `has_stops`, e aceita
+`reference_date` keyword-only para testes determinísticos.
+
+## D009 — Camada HTTP e ponto de composição
+**Data:** 2026-12-11
+`src/bus/router.py` valida enums por `Literal` (422 automático), restringe `n`
+com `Query(ge=1, le=10)` e traduz `ValueError` do serviço em
+`HTTPException(422)`. A instância `FastAPI` vive em `src/unicamp_api/app.py`
+(`unicamp_api.app:app`), deixando a agregação de futuros módulos (ex.:
+Bandejão) fora do pacote `bus`.
+
+## D010 — Endpoint `/around` para o widget do AIO Launcher
+**Data:** 2026-12-12
+O design do Figma mostra três horários antes e três depois do ônibus
+destacado, o que `/next` não fornece. Criamos `GET /bus/110/around`, que
+devolve `before` viagens passadas + a próxima + `after` seguintes. O contrato
+de `/next` permanece intacto: viagens passadas usam `NearbyBusItem` (novo),
+com `minutes_remaining` negativo e `is_yesterday`/`is_tomorrow`; o próximo
+ônibus é indicado por `highlight_index` (1-based, `0` quando não há).
+O preenchimento com o dia real anterior/seguinte ocorre apenas com
+`route=ALL`; com filtro de rota vale a regra RF04 (sem virada de dia).
