@@ -211,7 +211,7 @@ def test_forced_holiday_rolls_to_real_next_calendar_day() -> None:
 
 
 @pytest.mark.parametrize("forced", ["SUNDAY_HOLIDAY", "WEEKDAY", "SATURDAY"])
-def test_forced_day_type_without_date_rolls_to_weekday(
+def test_forced_day_type_without_date_uses_real_calendar(
     monkeypatch: pytest.MonkeyPatch, forced: DayType
 ) -> None:
     def fake_now() -> datetime:
@@ -220,8 +220,31 @@ def test_forced_day_type_without_date_rolls_to_weekday(
     monkeypatch.setattr(service, "_now", fake_now)
     response = service.get_next_buses("IDA", time="23:50", day_type=forced)
     assert response.day_type == forced
-    assert [item.time for item in response.next_buses] == ["06:30", "06:45", "06:50"]
+    assert [item.time for item in response.next_buses] == ["06:40", "06:50", "07:00"]
+    assert [item.route for item in response.next_buses] == ["PADRAO"] * 3
     assert all(item.is_tomorrow for item in response.next_buses)
+
+
+def test_forced_weekday_at_end_of_friday_uses_saturday_schedule(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regressão: 23:58 de sexta com day_type=WEEKDAY não pode devolver a
+    grade de segunda-feira (06:30 AREA_SAUDE) no dia seguinte."""
+
+    def fake_now() -> datetime:
+        return datetime(2026, 12, 11, 23, 58, tzinfo=TZ)
+
+    monkeypatch.setattr(service, "_now", fake_now)
+    response = service.get_next_buses("IDA", day_type="WEEKDAY")
+    assert response.reference_time == "23:58"
+    assert response.status == "next_day_only"
+    assert response.day_type == "WEEKDAY"
+    assert [item.time for item in response.next_buses] == ["06:40", "06:50", "07:00"]
+    assert [item.minutes_remaining for item in response.next_buses] == [402, 412, 422]
+    assert all(
+        item.is_tomorrow and item.route == "PADRAO" and not item.has_stops
+        for item in response.next_buses
+    )
 
 
 def test_forced_day_type_with_date_rolls_to_real_calendar() -> None:

@@ -15,7 +15,8 @@ client = TestClient(app)
 
 def test_next_returns_success_payload() -> None:
     response = client.get(
-        "/bus/110/next", params={"direction": "IDA", "time": "06:00"}
+        "/bus/110/next",
+        params={"direction": "IDA", "time": "06:00", "day_type": "WEEKDAY"},
     )
     assert response.status_code == 200
     payload = response.json()
@@ -100,7 +101,15 @@ def test_next_applies_holiday_flag() -> None:
     assert all(item["is_tomorrow"] for item in payload["next_buses"])
 
 
-def test_next_forced_day_type_rolls_to_weekday() -> None:
+def test_next_forced_day_type_uses_real_next_calendar_day(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    friday = datetime(2026, 12, 11, 12, 0, tzinfo=TZ)
+
+    def fake_now() -> datetime:
+        return friday
+
+    monkeypatch.setattr(service, "_now", fake_now)
     response = client.get(
         "/bus/110/next",
         params={
@@ -113,11 +122,36 @@ def test_next_forced_day_type_rolls_to_weekday() -> None:
     payload = response.json()
     assert payload["day_type"] == "SUNDAY_HOLIDAY"
     assert [item["time"] for item in payload["next_buses"]] == [
-        "06:30",
-        "06:45",
+        "06:40",
         "06:50",
+        "07:00",
     ]
+    assert [item["route"] for item in payload["next_buses"]] == ["PADRAO"] * 3
     assert all(item["is_tomorrow"] for item in payload["next_buses"])
+
+
+def test_next_forced_weekday_at_friday_night_shows_saturday(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Regressão do relato: sem `time`, 23:58 de sexta + day_type=WEEKDAY."""
+
+    def fake_now() -> datetime:
+        return datetime(2026, 12, 11, 23, 58, tzinfo=TZ)
+
+    monkeypatch.setattr(service, "_now", fake_now)
+    response = client.get(
+        "/bus/110/next", params={"direction": "IDA", "day_type": "WEEKDAY"}
+    )
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["reference_time"] == "23:58"
+    assert payload["status"] == "next_day_only"
+    assert [item["time"] for item in payload["next_buses"]] == [
+        "06:40",
+        "06:50",
+        "07:00",
+    ]
+    assert "AREA_SAUDE" not in [item["route"] for item in payload["next_buses"]]
 
 
 def test_next_holiday_flag_rolls_to_real_calendar(
