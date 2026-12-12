@@ -1,12 +1,14 @@
 """Testes unitários da camada de serviço (US01/US02)."""
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
 
 from bus import service
 from bus.schemas import (
+    BoundaryBusesResponse,
+    BoundaryBusItem,
     BusTripItem,
     DayType,
     Direction,
@@ -36,6 +38,21 @@ def _next(
         route=route,
         n=n,
         time=time,
+        day_type=day_type,
+        is_holiday=is_holiday,
+        reference_date=reference_date,
+    )
+
+
+def _bounds(
+    direction: Direction,
+    *,
+    day_type: DayType | None = None,
+    is_holiday: bool = False,
+    reference_date: date | None = FRIDAY,
+) -> BoundaryBusesResponse:
+    return service.get_boundary_buses(
+        direction,
         day_type=day_type,
         is_holiday=is_holiday,
         reference_date=reference_date,
@@ -322,3 +339,181 @@ def test_response_contract() -> None:
         "limited_today",
         "no_more_buses_today",
     }
+
+
+# H. US03 — primeiro e último ônibus ------------------------------------------
+
+@pytest.mark.parametrize(
+    ("day_type", "direction", "first", "last"),
+    [
+        ("WEEKDAY", "IDA", ("06:30", "AREA_SAUDE", True), ("20:45", "PADRAO", True)),
+        ("WEEKDAY", "VOLTA", ("07:20", "PADRAO", False), ("23:45", "BARAO_GERALDO", True)),
+        ("SATURDAY", "IDA", ("06:40", "PADRAO", False), ("19:30", "PADRAO", True)),
+        ("SATURDAY", "VOLTA", ("06:50", "PADRAO", False), ("19:40", "PADRAO", True)),
+        (
+            "SUNDAY_HOLIDAY",
+            "IDA",
+            ("06:40", "PADRAO", False),
+            ("14:30", "PADRAO", False),
+        ),
+        (
+            "SUNDAY_HOLIDAY",
+            "VOLTA",
+            ("06:50", "PADRAO", False),
+            ("14:40", "PADRAO", False),
+        ),
+    ],
+)
+def test_boundary_buses_for_every_day_type_and_direction(
+    day_type: DayType,
+    direction: Direction,
+    first: tuple[str, str, bool],
+    last: tuple[str, str, bool],
+) -> None:
+    response = _bounds(direction, day_type=day_type)
+    assert isinstance(response, BoundaryBusesResponse)
+    assert (response.line, response.direction, response.day_type) == (
+        "110",
+        direction,
+        day_type,
+    )
+    assert (
+        response.first_bus.time,
+        response.first_bus.route,
+        response.first_bus.has_stops,
+    ) == first
+    assert (
+        response.last_bus.time,
+        response.last_bus.route,
+        response.last_bus.has_stops,
+    ) == last
+
+
+def test_day_type_override_wins_over_holiday_and_date() -> None:
+    response = _bounds(
+        "IDA", day_type="WEEKDAY", is_holiday=True, reference_date=SATURDAY
+    )
+    assert response.day_type == "WEEKDAY"
+    assert response.first_bus.time == "06:30"
+    assert response.last_bus.time == "20:45"
+
+
+@pytest.mark.parametrize(
+    ("direction", "last_time"),
+    [("IDA", "14:30"), ("VOLTA", "14:40")],
+)
+def test_is_holiday_on_weekday_uses_sunday_schedule(
+    direction: Direction, last_time: str
+) -> None:
+    response = _bounds(direction, is_holiday=True, reference_date=FRIDAY)
+    assert response.day_type == "SUNDAY_HOLIDAY"
+    assert response.last_bus.time == last_time
+    assert response.last_bus.has_stops is False
+
+
+@pytest.mark.parametrize(
+    ("day", "expected", "first_time", "last_time"),
+    [
+        (FRIDAY, "WEEKDAY", "06:30", "20:45"),
+        (SATURDAY, "SATURDAY", "06:40", "19:30"),
+        (SUNDAY, "SUNDAY_HOLIDAY", "06:40", "14:30"),
+        (MONDAY, "WEEKDAY", "06:30", "20:45"),
+    ],
+)
+def test_reference_date_drives_default_day_type(
+    day: date, expected: DayType, first_time: str, last_time: str
+) -> None:
+    response = _bounds("IDA", reference_date=day)
+    assert response.day_type == expected
+    assert response.first_bus.time == first_time
+    assert response.last_bus.time == last_time
+
+
+@pytest.mark.parametrize(
+    ("weekday", "expected", "last_time"),
+    [
+        (4, "WEEKDAY", "20:45"),
+        (5, "SATURDAY", "19:30"),
+        (6, "SUNDAY_HOLIDAY", "14:30"),
+    ],
+)
+def test_default_date_uses_sao_paulo_clock(
+    monkeypatch: pytest.MonkeyPatch,
+    weekday: int,
+    expected: DayType,
+    last_time: str,
+) -> None:
+    day = FRIDAY + timedelta(days=weekday - FRIDAY.weekday())
+
+    def fake_now() -> datetime:
+        return datetime(day.year, day.month, day.day, 12, 0, tzinfo=TZ)
+
+    monkeypatch.setattr(service, "_now", fake_now)
+    response = service.get_boundary_buses("IDA")
+    assert response.day_type == expected
+    assert response.last_bus.time == last_time
+
+
+def test_saturday_only_trips_change_the_last_bus() -> None:
+    saturday = _bounds("IDA", day_type="SATURDAY")
+    sunday = _bounds("IDA", day_type="SUNDAY_HOLIDAY")
+    assert saturday.last_bus.time == "19:30"
+    assert sunday.last_bus.time == "14:30"
+    assert "19:30" not in [
+        item.time
+        for item in service._remaining_trips("SUNDAY_HOLIDAY", "IDA", 0)
+    ]
+
+
+def test_boundary_items_contain_only_static_fields() -> None:
+    response = _bounds("VOLTA")
+    assert isinstance(response.first_bus, BoundaryBusItem)
+    assert isinstance(response.last_bus, BoundaryBusItem)
+    assert set(BoundaryBusItem.model_fields) == {"time", "route", "has_stops"}
+    assert set(BoundaryBusesResponse.model_fields) == {
+        "line",
+        "direction",
+        "day_type",
+        "first_bus",
+        "last_bus",
+    }
+    assert response.first_bus.model_dump() == {
+        "time": "07:20",
+        "route": "PADRAO",
+        "has_stops": False,
+    }
+
+
+def test_boundaries_match_the_index_without_touching_the_cache() -> None:
+    before = service._remaining_trips.cache_info()
+    for day_type in ("WEEKDAY", "SATURDAY", "SUNDAY_HOLIDAY"):
+        for direction in ("IDA", "VOLTA"):
+            trips = service._TRIPS_BY_DAY[(day_type, direction)]
+            response = service.get_boundary_buses(direction, day_type=day_type)
+            assert response.first_bus.model_dump() == {
+                "time": trips[0].time,
+                "route": trips[0].route,
+                "has_stops": trips[0].has_stops,
+            }
+            assert response.last_bus.model_dump() == {
+                "time": trips[-1].time,
+                "route": trips[-1].route,
+                "has_stops": trips[-1].has_stops,
+            }
+    assert service._remaining_trips.cache_info() == before
+
+
+def test_boundary_calls_return_fresh_models() -> None:
+    first = _bounds("IDA")
+    second = _bounds("IDA")
+    assert first == second
+    assert first.first_bus is not second.first_bus
+    assert first.last_bus is not second.last_bus
+
+
+def test_empty_schedule_raises_clear_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setitem(service._TRIPS_BY_DAY, ("WEEKDAY", "IDA"), ())
+    with pytest.raises(ValueError, match="Grade vazia"):
+        _bounds("IDA", day_type="WEEKDAY")

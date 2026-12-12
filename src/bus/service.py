@@ -1,5 +1,5 @@
 """
-Lógica pura de busca e cálculo da Linha 110 (US01/US02).
+Lógica pura de busca e cálculo da Linha 110 (US01–US03).
 
 Convenções (ver AGENTS.md / REQUIREMENTS.md):
 - Fuso horário obrigatório: zoneinfo.ZoneInfo("America/Sao_Paulo").
@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 from bus.data.bus110 import BUS_110_SCHEDULE, BusTripData
 from bus.schemas import (
     BoundaryBusesResponse,
+    BoundaryBusItem,
     BusTripItem,
     DayType,
     Direction,
@@ -244,10 +245,33 @@ def get_boundary_buses(
     direction: Direction,
     day_type: DayType | None = None,
     is_holiday: bool = False,
+    *,
+    reference_date: date | None = None,
 ) -> BoundaryBusesResponse:
-    """Retorna o primeiro e o último ônibus do tipo de dia informado
-    (RF03), apenas dados estáticos (time, route, has_stops).
+    """Retorna o primeiro e o último ônibus do tipo de dia informado (RF03).
 
-    Fora do escopo das US01/US02.
+    Usa apenas dados estáticos (`time`, `route`, `has_stops`): não há horário
+    de referência, minutos restantes, virada de dia nem cache de minuto.
+    O tipo de dia segue a mesma precedência de `resolve_day_type`.
     """
-    raise NotImplementedError
+    resolved_day_type = resolve_day_type(
+        day_type, is_holiday, reference_date=reference_date
+    )
+    trips = _TRIPS_BY_DAY[(resolved_day_type, direction)]
+    if not trips:
+        raise ValueError(
+            f"Grade vazia para {resolved_day_type}/{direction}; "
+            "verifique os dados da Linha 110."
+        )
+
+    def to_item(trip: BusTripData) -> BoundaryBusItem:
+        return BoundaryBusItem(
+            time=trip.time, route=trip.route, has_stops=trip.has_stops
+        )
+
+    return BoundaryBusesResponse(
+        direction=direction,
+        day_type=resolved_day_type,
+        first_bus=to_item(trips[0]),
+        last_bus=to_item(trips[-1]),
+    )
